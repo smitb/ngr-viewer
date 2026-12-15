@@ -18,8 +18,8 @@ jobs:
         include:
           - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
           - { os: windows-latest, target: x86_64-pc-windows-msvc }
-          - { os: macos-latest, target: aarch64-apple-darwin }
-          - { os: macos-latest, target: x86_64-apple-darwin }
+          # One runner builds both Mac architectures and merges them into a universal binary.
+          - { os: macos-latest, target: universal-apple-darwin }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -30,7 +30,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: ${{ matrix.target == 'universal-apple-darwin' && 'aarch64-apple-darwin,x86_64-apple-darwin' || matrix.target }}
           components: clippy
 
       - uses: Swatinem/rust-cache@v2
@@ -42,7 +42,19 @@ jobs:
         run: cargo clippy --release --target ${{ matrix.target }} -- -D warnings
 
       - name: Build
+        if: matrix.target != 'universal-apple-darwin'
         run: cargo build --release --target ${{ matrix.target }}
+
+      - name: Build (macOS universal)
+        if: matrix.target == 'universal-apple-darwin'
+        run: |
+          cargo build --release --target aarch64-apple-darwin
+          cargo build --release --target x86_64-apple-darwin
+          mkdir -p target/universal-apple-darwin/release
+          lipo -create -output target/universal-apple-darwin/release/ngr-viewer \
+            target/aarch64-apple-darwin/release/ngr-viewer \
+            target/x86_64-apple-darwin/release/ngr-viewer
+          lipo -info target/universal-apple-darwin/release/ngr-viewer
 
       - name: Package
         shell: bash
