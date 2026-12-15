@@ -4,7 +4,9 @@ A minimal viewer for the huge Nancy Grace Roman Space Telescope release images (
 
 ## Use
 
-1. Put the downloaded `.tif` files in the `raw/` folder next to the executable.
+1. Download the full-resolution TIFF images from the
+   [Roman Space Telescope image gallery](https://science.nasa.gov/mission/roman-space-telescope/images/)
+   and put the `.tif` files in the `raw/` folder next to the executable.
 2. Start `ngr-viewer`, press **p**, and select one or more TIFFs in `raw/` (ctrl+a selects all). Each is
    converted once into a tile pyramid in `tiles/` (one `.ngt` file per image). Images that are already
    converted are skipped.
