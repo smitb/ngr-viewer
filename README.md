@@ -39,5 +39,5 @@ high-quality JPEG (quality 98), where the difference is invisible. Processing th
 
     cargo build --release
 
-Pushing a tag `v*` makes GitHub Actions build Linux, Windows, and macOS (Intel and Apple Silicon) archives
+Pushing a tag `v*` makes GitHub Actions build Linux, Windows, and macOS (one universal binary for Intel and Apple Silicon) archives
 and attach them to a release.
