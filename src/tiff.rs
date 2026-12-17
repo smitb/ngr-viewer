@@ -23,6 +23,8 @@ pub struct Tiff {
     rows_per_strip: u32,
     offsets: Vec<u64>,
     counts: Vec<u64>,
+    /// Raw XMP packet (tag 700), which may hold AVM sky coordinates.
+    pub xmp: Option<Vec<u8>>,
 }
 
 #[derive(Clone, Copy)]
@@ -101,6 +103,7 @@ impl Tiff {
             rows_per_strip: u32::MAX,
             offsets: vec![],
             counts: vec![],
+            xmp: None,
         };
         let mut bits: Vec<u64> = vec![1];
         let mut planar = 1;
@@ -151,6 +154,17 @@ impl Tiff {
                 279 => t.counts = read_vals(&t)?,
                 284 => planar = read_vals(&t)?[0],
                 317 => t.predictor = read_vals(&t)?[0] as u16,
+                700 if matches!(typ, 1 | 7) && n <= 16 << 20 => {
+                    let mut d = vec![0u8; n as usize];
+                    let len = d.len();
+                    if len <= val.len() {
+                        d.copy_from_slice(&val[..len]);
+                    } else {
+                        let off = if big { e.u64(val) } else { e.u32(val) as u64 };
+                        read_at(&t.file, &mut d, off)?;
+                    }
+                    t.xmp = Some(d);
+                }
                 322 | 323 => bail!("tiled TIFFs are not supported"),
                 _ => {}
             }

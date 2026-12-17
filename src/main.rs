@@ -2,8 +2,10 @@
 
 mod pack;
 mod pyramid;
+mod sky;
 mod tiff;
 mod view;
+mod wcs;
 
 use eframe::egui::{self, Align2, Color32, Key, RichText, Vec2, ViewportCommand};
 use pyramid::SharedProgress;
@@ -23,6 +25,12 @@ const HELP: &[(&str, &str)] = &[
     ("drag / arrows", "pan"),
     ("wheel / + -", "zoom"),
     ("0", "fit to window"),
+    ("j", "jump to object name or RA/Dec"),
+    ("g", "toggle RA/Dec grid"),
+    ("c", "toggle catalog objects (SIMBAD)"),
+    ("l", "toggle own labels"),
+    ("a", "add label at cursor"),
+    ("d", "delete label at cursor"),
     ("esc", "leave fullscreen / cancel processing"),
 ];
 
@@ -143,12 +151,32 @@ fn worker(tiles: &Path, files: &[PathBuf]) -> anyhow::Result<()> {
 struct App {
     base: PathBuf,
     loader: view::Loader,
+    loader_ctx: egui::Context,
     viewer: Option<view::Viewer>,
     generation: u64,
     help: bool,
     fullscreen: bool,
     job: Option<Job>,
     toast: Option<(String, Instant)>,
+    /// Sky coordinates and overlays of the open image, if it has coordinates.
+    sky: Option<sky::Sky>,
+    grid: bool,
+    catalog: bool,
+    labels: bool,
+    prompt: Option<Prompt>,
+}
+
+enum PromptKind {
+    /// Add a label at this image point.
+    Label(Vec2),
+    Goto,
+}
+
+/// One-line text input shown in the HUD; global keys are off while it is open.
+struct Prompt {
+    kind: PromptKind,
+    text: String,
+    focused: bool,
 }
 
 impl App {
@@ -191,7 +219,30 @@ impl App {
             Ok(p) => {
                 self.generation += 1;
                 let name = path.file_stem().unwrap_or_default().to_string_lossy().to_string();
-                self.say(format!("{name}  {}×{}", p.width, p.height));
+                let raw_dirs: Vec<PathBuf> = [path.parent().and_then(Path::parent).map(|d| d.join("raw")), Some(self.base.join("raw"))]
+                    .into_iter()
+                    .flatten()
+                    .collect();
+                let mut msg = format!("{name}  {}×{}", p.width, p.height);
+                self.sky = match wcs::load_for(&path, &raw_dirs) {
+                    Ok(w) if (w.width, w.height) == (p.width, p.height) => {
+                        msg += &format!("  {:.3}\"/px", w.pixel_scale_arcsec());
+                        let mut sky = sky::Sky::new(&path, w, self.loader_ctx.clone());
+                        if self.catalog && let Some(m) = sky.want_catalog() {
+                            msg += &format!("\n{m}");
+                        }
+                        Some(sky)
+                    }
+                    Ok(_) => {
+                        msg += "\nsky coordinates do not match the image size";
+                        None
+                    }
+                    Err(e) => {
+                        msg += &format!("\n{e:#}");
+                        None
+                    }
+                };
+                self.say(msg);
                 self.viewer = Some(view::Viewer::new(name, p, self.generation));
             }
             Err(e) => self.say(format!("cannot open: {e:#}")),
@@ -301,25 +352,104 @@ impl App {
     }
 }
 
+impl App {
+    /// Centre the view on a sky position if it lies inside the image.
+    fn goto(&mut self, name: &str, ra: f64, dec: f64) {
+        let (Some(v), Some(sky)) = (&mut self.viewer, &mut self.sky) else { return };
+        let where_ = format!("{}  {}", wcs::fmt_ra(ra), wcs::fmt_dec(dec));
+        match sky.wcs.sky_to_pix(ra, dec) {
+            Some((x, y)) if sky.wcs.contains(x, y) => {
+                let p = Vec2::new(x as f32, y as f32);
+                v.center_on(p, 0.5);
+                sky.pulse_at(p);
+                self.say(format!("{name}\n{where_}"));
+            }
+            _ => self.say(format!("{name} is outside this image\n{where_}")),
+        }
+    }
+
+    /// Show the open prompt; returns it once the user pressed enter.
+    fn prompt_ui(&mut self, ctx: &egui::Context) -> Option<Prompt> {
+        let p = self.prompt.as_mut()?;
+        let (enter, esc) = ctx.input(|i| (i.key_pressed(Key::Enter), i.key_pressed(Key::Escape)));
+        let mut lost = false;
+        let title = match p.kind {
+            PromptKind::Label(_) => "label",
+            PromptKind::Goto => "go to",
+        };
+        egui::Area::new(egui::Id::unique("prompt")).anchor(Align2::CENTER_BOTTOM, Vec2::new(0.0, -90.0)).show(ctx, |ui| {
+            egui::Frame::NONE.fill(Color32::from_black_alpha(210)).corner_radius(6.0).inner_margin(12.0).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(title).color(Color32::LIGHT_GRAY));
+                    let hint = match p.kind {
+                        PromptKind::Label(_) => "name of this object",
+                        PromptKind::Goto => "M42, theta1 Ori C, 05:35:16 -05:23:23 or 83.82 -5.39",
+                    };
+                    let r = ui.add(egui::TextEdit::singleline(&mut p.text).hint_text(hint).desired_width(380.0));
+                    // Focus only after this frame, so the key that opened the prompt is not typed into it.
+                    if !p.focused {
+                        r.request_focus();
+                        p.focused = true;
+                    } else if r.lost_focus() {
+                        lost = true;
+                    }
+                });
+            });
+        });
+        if esc || (lost && !enter) {
+            self.prompt = None;
+            None
+        } else if enter && lost {
+            self.prompt.take()
+        } else {
+            None
+        }
+    }
+
+    /// RA/Dec under the cursor and the object it points at.
+    fn status_line(&self, ctx: &egui::Context, view: egui::Rect, pointer: Option<egui::Pos2>) {
+        let (Some(v), Some(sky), Some(at)) = (&self.viewer, &self.sky, pointer) else { return };
+        let img = v.screen_to_image(view, at);
+        if !sky.wcs.contains(img.x as f64, img.y as f64) {
+            return;
+        }
+        let (ra, dec) = sky.wcs.pix_to_sky(img.x as f64, img.y as f64);
+        let mut text = format!("RA {}   Dec {}", wcs::fmt_ra(ra), wcs::fmt_dec(dec));
+        if let Some((name, kind)) = sky.hover(at) {
+            text += &format!("     {name}");
+            if !kind.is_empty() {
+                text += &format!("  ({kind})");
+            }
+        }
+        egui::Area::new(egui::Id::unique("status")).anchor(Align2::LEFT_BOTTOM, Vec2::new(16.0, -16.0)).show(ctx, |ui| {
+            egui::Frame::NONE.fill(Color32::from_black_alpha(150)).corner_radius(4.0).inner_margin(6.0).show(ui, |ui| {
+                ui.label(RichText::new(text).monospace().color(Color32::LIGHT_GRAY));
+            });
+        });
+    }
+}
+
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let view = ui.max_rect();
         ui.painter().rect_filled(view, 0.0, Color32::BLACK);
 
+        let typing = self.prompt.is_some();
         let (keys, scroll, zoom, pointer) = ctx.input(|i| {
-            let k = |key| i.key_pressed(key);
+            let k = |key| !typing && i.key_pressed(key);
             (
                 [
                     k(Key::O), k(Key::P), k(Key::H), k(Key::F), k(Key::Q), k(Key::Escape),
                     k(Key::Num0), k(Key::Plus) || k(Key::Equals), k(Key::Minus),
+                    k(Key::J), k(Key::G), k(Key::C), k(Key::A), k(Key::D), k(Key::L),
                 ],
                 i.smooth_scroll_delta.y,
                 i.zoom_delta(),
                 i.pointer.hover_pos(),
             )
         });
-        let [open, process, help, full, quit, esc, fit, zin, zout] = keys;
+        let [open, process, help, full, quit, esc, fit, zin, zout, jump, grid, catalog, add, delete, labels] = keys;
         if quit {
             ctx.send_viewport_cmd(ViewportCommand::Close);
         }
@@ -337,6 +467,49 @@ impl eframe::App for App {
         }
         if process {
             self.process_dialog(&ctx);
+        }
+        if jump || grid || catalog || add || delete || labels {
+            let mut msg = None;
+            if let (Some(sky), Some(v)) = (&mut self.sky, &self.viewer) {
+                let at = pointer.filter(|p| view.contains(*p)).unwrap_or(view.center());
+                if jump {
+                    self.prompt = Some(Prompt { kind: PromptKind::Goto, text: String::new(), focused: false });
+                }
+                if grid {
+                    self.grid = !self.grid;
+                }
+                if catalog {
+                    self.catalog = !self.catalog;
+                    msg = if self.catalog { sky.want_catalog() } else { None };
+                }
+                if labels {
+                    self.labels = !self.labels;
+                    msg = Some(if self.labels { "own labels shown" } else { "own labels hidden" }.into());
+                }
+                if add {
+                    // A new label should be visible.
+                    self.labels = true;
+                    let img = v.screen_to_image(view, at);
+                    self.prompt = Some(Prompt { kind: PromptKind::Label(img), text: String::new(), focused: false });
+                }
+                if delete {
+                    msg = Some(if self.labels { sky.delete_label_at(at) } else { "labels are hidden (l shows them)".into() });
+                }
+            } else if self.viewer.is_some() {
+                msg = Some("this image has no sky coordinates".into());
+            } else {
+                msg = Some("open an image first (o)".into());
+            }
+            if let Some(m) = msg {
+                self.say(m);
+            }
+        }
+        let events = self.sky.as_mut().map(|s| s.poll()).unwrap_or_default();
+        for e in events {
+            match e {
+                sky::Event::Say(m) => self.say(m),
+                sky::Event::Goto(name, ra, dec) => self.goto(&name, ra, dec),
+            }
         }
 
         let response = ui.interact(view, egui::Id::unique("canvas"), egui::Sense::drag());
@@ -358,25 +531,53 @@ impl eframe::App for App {
                 v.zoom(view, anchor, zoom);
             }
             v.pan(response.drag_delta());
-            let step = view.size().min_elem() * 0.1;
-            ctx.input(|i| {
-                for (key, d) in [
+            if !typing {
+                let step = view.size().min_elem() * 0.1;
+                let arrows = [
                     (Key::ArrowLeft, Vec2::new(step, 0.0)),
                     (Key::ArrowRight, Vec2::new(-step, 0.0)),
                     (Key::ArrowUp, Vec2::new(0.0, step)),
                     (Key::ArrowDown, Vec2::new(0.0, -step)),
-                ] {
-                    if i.key_down(key) {
-                        v.pan(d * 0.25);
+                ];
+                let mut moving = false;
+                ctx.input(|i| {
+                    for (key, d) in arrows {
+                        if i.key_down(key) {
+                            v.pan(d * 0.25);
+                            moving = true;
+                        }
                     }
+                });
+                if moving {
+                    ctx.request_repaint();
                 }
-            });
-            if ctx.input(|i| [Key::ArrowLeft, Key::ArrowRight, Key::ArrowUp, Key::ArrowDown].iter().any(|k| i.key_down(*k))) {
-                ctx.request_repaint();
             }
             v.show(ui, view, &self.loader);
+            if let Some(sky) = &mut self.sky {
+                sky.draw(&ui.painter_at(view), view, v, self.labels, self.catalog, self.grid);
+            }
         }
         self.hud(&ctx);
+        self.status_line(&ctx, view, pointer);
+        if let Some(p) = self.prompt_ui(&ctx) {
+            let text = p.text.trim().to_string();
+            match p.kind {
+                PromptKind::Label(img) if !text.is_empty() => {
+                    if let Some(err) = self.sky.as_mut().and_then(|s| s.add_label(img, &text)) {
+                        self.say(err);
+                    }
+                }
+                PromptKind::Goto => {
+                    let ev = self.sky.as_mut().and_then(|s| s.goto(&text));
+                    match ev {
+                        Some(sky::Event::Say(m)) => self.say(m),
+                        Some(sky::Event::Goto(name, ra, dec)) => self.goto(&name, ra, dec),
+                        None => {}
+                    }
+                }
+                _ => {}
+            }
+        }
     }
 }
 
@@ -457,12 +658,18 @@ fn main() -> anyhow::Result<()> {
             let mut app = App {
                 base: base_dir(),
                 loader: view::Loader::new(cc.egui_ctx.clone()),
+                loader_ctx: cc.egui_ctx.clone(),
                 viewer: None,
                 generation: 0,
                 help: false,
                 fullscreen: false,
                 job: None,
                 toast: None,
+                sky: None,
+                grid: false,
+                catalog: false,
+                labels: true,
+                prompt: None,
             };
             if let Some(p) = initial {
                 app.open(&p);

@@ -132,8 +132,25 @@ impl Viewer {
         self.center -= delta / self.scale;
     }
 
-    fn to_screen(&self, view: Rect, p: Vec2) -> Pos2 {
+    /// Screen position of an image point (level-0 pixels).
+    pub fn to_screen(&self, view: Rect, p: Vec2) -> Pos2 {
         view.center() + (p - self.center) * self.scale
+    }
+
+    /// Image point (level-0 pixels) under a screen position.
+    pub fn screen_to_image(&self, view: Rect, p: Pos2) -> Vec2 {
+        self.center + (p - view.center()) / self.scale
+    }
+
+    /// Screen points per level-0 pixel.
+    pub fn scale(&self) -> f32 {
+        self.scale
+    }
+
+    /// Centre the view on an image point, zooming in to at least `min_scale` screen points per pixel.
+    pub fn center_on(&mut self, img: Vec2, min_scale: f32) {
+        self.center = img;
+        self.scale = self.scale.max(min_scale);
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui, view: Rect, loader: &Loader) {
