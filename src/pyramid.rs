@@ -207,18 +207,22 @@ pub fn process_files(files: &[PathBuf], tiles: &Path, progress: &SharedProgress,
             });
             if is_current(&dst) {
                 report(&|p| p.skipped += 1);
+                // Packs made before sky coordinates existed get their sidecar now.
+                if !crate::wcs::sidecar(&dst).exists() {
+                    let _ = crate::wcs::write_sidecar_from_tiff(src, &dst);
+                }
                 continue;
             }
-            if let Err(e) = process_file(src, &dst, cancel, |d, t| {
+            match process_file(src, &dst, cancel, |d, t| {
                 report(&|p| {
                     p.rows_done = d;
                     p.rows_total = t;
                 })
             }) {
-                if cancel.load(Ordering::Relaxed) {
-                    break;
-                }
-                report(&|p| p.errors.push(format!("{name}: {e:#}")));
+                // Images without sky coordinates are fine: the sidecar is simply absent.
+                Ok(()) => _ = crate::wcs::write_sidecar_from_tiff(src, &dst),
+                Err(_) if cancel.load(Ordering::Relaxed) => break,
+                Err(e) => report(&|p| p.errors.push(format!("{name}: {e:#}"))),
             }
         }
         Ok(())
