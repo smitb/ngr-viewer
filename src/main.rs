@@ -25,9 +25,8 @@ const HELP: &[(&str, &str)] = &[
     ("drag / arrows", "pan"),
     ("wheel / + -", "zoom"),
     ("0", "fit to window"),
-    ("j", "jump to object name or RA/Dec"),
+    ("j", "jump to own label or RA/Dec"),
     ("g", "toggle RA/Dec grid"),
-    ("c", "toggle catalog objects (SIMBAD)"),
     ("l", "toggle own labels"),
     ("a", "add label at cursor"),
     ("d", "delete label at cursor"),
@@ -151,7 +150,6 @@ fn worker(tiles: &Path, files: &[PathBuf]) -> anyhow::Result<()> {
 struct App {
     base: PathBuf,
     loader: view::Loader,
-    loader_ctx: egui::Context,
     viewer: Option<view::Viewer>,
     generation: u64,
     help: bool,
@@ -161,7 +159,6 @@ struct App {
     /// Sky coordinates and overlays of the open image, if it has coordinates.
     sky: Option<sky::Sky>,
     grid: bool,
-    catalog: bool,
     labels: bool,
     prompt: Option<Prompt>,
 }
@@ -227,11 +224,7 @@ impl App {
                 self.sky = match wcs::load_for(&path, &raw_dirs) {
                     Ok(w) if (w.width, w.height) == (p.width, p.height) => {
                         msg += &format!("  {:.3}\"/px", w.pixel_scale_arcsec());
-                        let mut sky = sky::Sky::new(&path, w, self.loader_ctx.clone());
-                        if self.catalog && let Some(m) = sky.want_catalog() {
-                            msg += &format!("\n{m}");
-                        }
-                        Some(sky)
+                        Some(sky::Sky::new(&path, w))
                     }
                     Ok(_) => {
                         msg += "\nsky coordinates do not match the image size";
@@ -383,7 +376,7 @@ impl App {
                     ui.label(RichText::new(title).color(Color32::LIGHT_GRAY));
                     let hint = match p.kind {
                         PromptKind::Label(_) => "name of this object",
-                        PromptKind::Goto => "M42, theta1 Ori C, 05:35:16 -05:23:23 or 83.82 -5.39",
+                        PromptKind::Goto => "own label, 05:35:16 -05:23:23 or 83.82 -5.39",
                     };
                     let r = ui.add(egui::TextEdit::singleline(&mut p.text).hint_text(hint).desired_width(380.0));
                     // Focus only after this frame, so the key that opened the prompt is not typed into it.
@@ -415,11 +408,8 @@ impl App {
         }
         let (ra, dec) = sky.wcs.pix_to_sky(img.x as f64, img.y as f64);
         let mut text = format!("RA {}   Dec {}", wcs::fmt_ra(ra), wcs::fmt_dec(dec));
-        if let Some((name, kind)) = sky.hover(at) {
+        if let Some(name) = sky.hover(at) {
             text += &format!("     {name}");
-            if !kind.is_empty() {
-                text += &format!("  ({kind})");
-            }
         }
         egui::Area::new(egui::Id::unique("status")).anchor(Align2::LEFT_BOTTOM, Vec2::new(16.0, -16.0)).show(ctx, |ui| {
             egui::Frame::NONE.fill(Color32::from_black_alpha(150)).corner_radius(4.0).inner_margin(6.0).show(ui, |ui| {
@@ -442,14 +432,14 @@ impl eframe::App for App {
                 [
                     k(Key::O), k(Key::P), k(Key::H), k(Key::F), k(Key::Q), k(Key::Escape),
                     k(Key::Num0), k(Key::Plus) || k(Key::Equals), k(Key::Minus),
-                    k(Key::J), k(Key::G), k(Key::C), k(Key::A), k(Key::D), k(Key::L),
+                    k(Key::J), k(Key::G), k(Key::A), k(Key::D), k(Key::L),
                 ],
                 i.smooth_scroll_delta.y,
                 i.zoom_delta(),
                 i.pointer.hover_pos(),
             )
         });
-        let [open, process, help, full, quit, esc, fit, zin, zout, jump, grid, catalog, add, delete, labels] = keys;
+        let [open, process, help, full, quit, esc, fit, zin, zout, jump, grid, add, delete, labels] = keys;
         if quit {
             ctx.send_viewport_cmd(ViewportCommand::Close);
         }
@@ -468,7 +458,7 @@ impl eframe::App for App {
         if process {
             self.process_dialog(&ctx);
         }
-        if jump || grid || catalog || add || delete || labels {
+        if jump || grid || add || delete || labels {
             let mut msg = None;
             if let (Some(sky), Some(v)) = (&mut self.sky, &self.viewer) {
                 let at = pointer.filter(|p| view.contains(*p)).unwrap_or(view.center());
@@ -477,10 +467,6 @@ impl eframe::App for App {
                 }
                 if grid {
                     self.grid = !self.grid;
-                }
-                if catalog {
-                    self.catalog = !self.catalog;
-                    msg = if self.catalog { sky.want_catalog() } else { None };
                 }
                 if labels {
                     self.labels = !self.labels;
@@ -502,13 +488,6 @@ impl eframe::App for App {
             }
             if let Some(m) = msg {
                 self.say(m);
-            }
-        }
-        let events = self.sky.as_mut().map(|s| s.poll()).unwrap_or_default();
-        for e in events {
-            match e {
-                sky::Event::Say(m) => self.say(m),
-                sky::Event::Goto(name, ra, dec) => self.goto(&name, ra, dec),
             }
         }
 
@@ -554,7 +533,7 @@ impl eframe::App for App {
             }
             v.show(ui, view, &self.loader);
             if let Some(sky) = &mut self.sky {
-                sky.draw(&ui.painter_at(view), view, v, self.labels, self.catalog, self.grid);
+                sky.draw(&ui.painter_at(view), view, v, self.labels, self.grid);
             }
         }
         self.hud(&ctx);
@@ -568,10 +547,9 @@ impl eframe::App for App {
                     }
                 }
                 PromptKind::Goto => {
-                    let ev = self.sky.as_mut().and_then(|s| s.goto(&text));
-                    match ev {
-                        Some(sky::Event::Say(m)) => self.say(m),
-                        Some(sky::Event::Goto(name, ra, dec)) => self.goto(&name, ra, dec),
+                    match self.sky.as_ref().and_then(|s| s.goto(&text)) {
+                        Some(Ok((name, ra, dec))) => self.goto(&name, ra, dec),
+                        Some(Err(m)) => self.say(m),
                         None => {}
                     }
                 }
@@ -658,7 +636,6 @@ fn main() -> anyhow::Result<()> {
             let mut app = App {
                 base: base_dir(),
                 loader: view::Loader::new(cc.egui_ctx.clone()),
-                loader_ctx: cc.egui_ctx.clone(),
                 viewer: None,
                 generation: 0,
                 help: false,
@@ -667,7 +644,6 @@ fn main() -> anyhow::Result<()> {
                 toast: None,
                 sky: None,
                 grid: false,
-                catalog: false,
                 labels: true,
                 prompt: None,
             };
