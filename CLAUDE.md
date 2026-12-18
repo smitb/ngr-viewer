@@ -16,7 +16,7 @@ target/release/ngr-viewer --process [raw] [tiles]   # headless conversion (skips
 /usr/bin/time -v target/release/ngr-viewer --process raw tiles   # check peak RSS
 ```
 
-There is no test suite. Changes are verified by running a conversion on the real files in `raw/` and checking the output and memory use, then viewing the result in the GUI. Check WCS changes against known stars: `j` to `theta1 Ori C` in M42 must land on the brightest Trapezium star. Converting all 5 files takes about 4.5 min, stays under 1 GB RSS, and produces about 20 GB of tiles.
+There is no test suite. Changes are verified by running a conversion on the real files in `raw/` and checking the output and memory use, then viewing the result in the GUI. Check WCS changes against known stars: `j` to `05:35:16.46 -05:23:22.8` (theta1 Ori C) in M42 must land on the brightest Trapezium star. Converting all 5 files takes about 4.5 min, stays under 1 GB RSS, and produces about 20 GB of tiles.
 
 ## Architecture
 
@@ -43,12 +43,10 @@ There is no test suite. Changes are verified by running a conversion on the real
   - A TAN (gnomonic) WCS is built from the AVM `Spatial.*` fields in the TIFF's XMP (tag 700, kept by `tiff.rs`): CD comes from Scale and Rotation, and the solution is rescaled when `ReferenceDimension` differs from the image size (Galactic Center is half size).
   - AVM is FITS-style (1-based, y up). Image coordinates are top-left origin, with pixel `i` spanning `[i, i+1]`.
   - The WCS is stored as the sidecar `tiles/<name>.wcs`. `process_files` writes it after converting, and also when skipping a pack that has none. Opening a pack without one reads it from `raw/<name>.tif`.
-  - The sidecars (`.wcs`, `.notes`, `.simbad.tsv`) are not part of the pack, so changing them needs no `MAGIC` bump.
-- **`sky.rs`** draws the overlays and does the lookups.
-  - Own labels go in `<name>.notes` (TSV `ra dec label`), the SIMBAD catalog is cached in `<name>.simbad.tsv`, and it also draws the RA/Dec grid and the go-to pulse.
-  - Network access goes through the system `curl` executable (with `CREATE_NO_WINDOW` on Windows), on a background thread with results passed back over a channel. There is deliberately no HTTP crate: the TLS stacks (aws-lc, ring) cannot be cross-checked for msvc from Linux.
-  - SIMBAD TAP and Sesame are tried at CDS first, then at the CfA Harvard and IDIA mirrors. A catalog query tries sync first and falls back to an async UWS job, because dense fields exceed the mirrors' 60 s gateway limit.
-  - The catalog is ranked by `nbref` (citations) and decluttered on screen by skipping labels that would overlap.
+  - The sidecars (`.wcs`, `.notes`) are not part of the pack, so changing them needs no `MAGIC` bump.
+- **`sky.rs`** draws the overlays and resolves go-to queries.
+  - Own labels go in `<name>.notes` (TSV `ra dec label`). It also draws the RA/Dec grid and the go-to pulse.
+  - `j` accepts RA/Dec or the name of an own label. The viewer is deliberately offline: no network, no `curl`, no catalog overlay (a SIMBAD overlay was tried in 0.2 and removed in 0.3 as clutter).
 - **`main.rs`** is the eframe app: key handling, the `HELP` table (the HUD shown by `h`), dialogs (rfd), progress bar, toast, the one-line prompt (`j` and `a`; global keys are ignored while it is open) and the RA/Dec status line.
   - Conversion runs in a **child process**, `ngr-viewer --worker <tiles> <files…>`, so its ~1 GB is returned to the OS afterwards.
   - The child reports on stdout with lines `P\t…` (progress), `E\t…` (error) and `D` (done).

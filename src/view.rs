@@ -142,11 +142,6 @@ impl Viewer {
         self.center + (p - view.center()) / self.scale
     }
 
-    /// Screen points per level-0 pixel.
-    pub fn scale(&self) -> f32 {
-        self.scale
-    }
-
     /// Centre the view on an image point, zooming in to at least `min_scale` screen points per pixel.
     pub fn center_on(&mut self, img: Vec2, min_scale: f32) {
         self.center = img;
