@@ -53,6 +53,11 @@ The viewer works fully offline. Each image has these small files next to its pac
 `.wcs` from `raw/` on opening, or by pressing **p**. A `<name>.simbad.tsv` left by version 0.2 is no longer
 used and can be deleted.
 
+## VR
+
+`ngr-viewer-vr` shows the same tile packs on a dome around you, in a headset that streams from a Linux PC.
+It is a separate program: see [vr/README.md](vr/README.md).
+
 ## Notes
 
 - Supported input: 8-bit gray/RGB/RGBA TIFF or BigTIFF in strips, uncompressed or deflate.
@@ -61,7 +66,8 @@ used and can be deleted.
 
 ## Build
 
-    cargo build --release
+    cargo build --release                     # desktop viewer
+    cargo build --release -p ngr-viewer-vr    # VR viewer, Linux only
 
-Pushing a tag `v*` makes GitHub Actions build Linux, Windows, and macOS (one universal binary for Intel and Apple Silicon) archives
-and attach them to a release.
+Pushing a tag `v*` makes GitHub Actions build Linux, Windows, and macOS (one universal binary for Intel and Apple Silicon) archives,
+plus the VR viewer for Linux, and attach them to a release.

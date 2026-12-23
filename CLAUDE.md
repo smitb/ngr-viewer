@@ -13,14 +13,16 @@ cargo clippy --target x86_64-pc-windows-msvc -- -D warnings   # check Windows-on
 target/release/ngr-viewer                       # GUI, empty window
 target/release/ngr-viewer tiles/M42.ngt         # GUI, open a pack directly
 target/release/ngr-viewer --process [raw] [tiles]   # headless conversion (skips up-to-date packs)
+cargo clippy -p ngr-viewer-vr --all-targets -- -D warnings   # the VR viewer is not a default member
+cargo test -p ngr-viewer-vr                     # needs a Vulkan driver, no headset
 /usr/bin/time -v target/release/ngr-viewer --process raw tiles   # check peak RSS
 ```
 
-There is no test suite. Changes are verified by running a conversion on the real files in `raw/` and checking the output and memory use, then viewing the result in the GUI. Check WCS changes against known stars: `j` to `05:35:16.46 -05:23:22.8` (theta1 Ori C) in M42 must land on the brightest Trapezium star. Converting all 5 files takes about 4.5 min, stays under 1 GB RSS, and produces about 20 GB of tiles.
+The desktop viewer and `core/` have no test suite. Changes are verified by running a conversion on the real files in `raw/` and checking the output and memory use, then viewing the result in the GUI. Check WCS changes against known stars: `j` to `05:35:16.46 -05:23:22.8` (theta1 Ori C) in M42 must land on the brightest Trapezium star. Converting all 5 files takes about 4.5 min, stays under 1 GB RSS, and produces about 20 GB of tiles.
 
 ## Architecture
 
-The repository is a Cargo workspace. The root package is the viewer; `core/` (`ngr-core`) holds everything that does not depend on how images are displayed, and must stay free of GUI dependencies.
+The repository is a Cargo workspace. The root package is the viewer; `core/` (`ngr-core`) holds everything that does not depend on how images are displayed, and must stay free of GUI dependencies. `vr/` (`ngr-viewer-vr`) is the VR viewer.
 
 In `core/src/`:
 
@@ -62,6 +64,13 @@ In `src/`:
   - The parent cancels by dropping the child's stdin; the child sees EOF, sets its cancel flag and removes `.part`.
   - The worker, `--process` and the GUI all share `pyramid::process_files`.
 
+In `vr/` (Linux only, OpenXR and Vulkan; see `vr/README.md` for the modules):
+
+- It is a separate program, so that the desktop viewer gets none of its dependencies. It is not in `default-members`: Windows and macOS never compile it.
+- It reads the same packs and sidecars through `ngr-core`. Shared logic belongs in `core/`, never copied.
+- `app.rs` must stay free of OpenXR session code, so that `tests.rs` can drive the whole viewer and check rendered pixels offscreen.
+- It has its own `rustfmt.toml`; format with `cargo fmt -p ngr-viewer-vr`. The other crates are not rustfmt-formatted.
+
 ## Constraints
 
 - Keep the UI minimal: single-letter keys, no menus or widgets beyond the HUD. Any new key must be added to `HELP` and to the README key table.
@@ -73,6 +82,6 @@ In `src/`:
 
 ## CI / release
 
-`.github/workflows/release.yml` builds Linux x86_64, Windows x86_64 (msvc) and a universal macOS binary (aarch64 and x86_64 joined with `lipo`). Each build is packaged as `ngr-viewer/` holding the exe, the README and `raw/.keep`.
+`.github/workflows/release.yml` builds Linux x86_64, Windows x86_64 (msvc) and a universal macOS binary (aarch64 and x86_64 joined with `lipo`). Each build is packaged as `ngr-viewer/` holding the exe, the README and `raw/.keep`. A separate Linux job lints, tests (on Mesa's software Vulkan driver) and packages the VR viewer as `ngr-viewer-vr/`.
 
 Pushing a `v*` tag publishes a GitHub release. GitHub sometimes cancels the macOS job with "job was not acquired by Runner" because of runner capacity, not a code problem; re-run the job.
