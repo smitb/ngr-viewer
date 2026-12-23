@@ -4,6 +4,8 @@
 use crate::view::Viewer;
 use crate::wcs::{self, Wcs};
 use eframe::egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Stroke, Vec2};
+use ngr_core::grid;
+use ngr_core::notes::{self, Note};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -12,21 +14,9 @@ const PICK_RADIUS: f32 = 12.0;
 const LABEL_COLOR: Color32 = Color32::from_rgb(255, 210, 60);
 const PULSE: Duration = Duration::from_secs(2);
 
-/// Grid steps: Dec in arcseconds, RA in seconds of time.
-const DEC_STEPS: &[f64] = &[
-    0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 300.0, 600.0, 900.0, 1800.0, 3600.0, 7200.0,
-    18000.0, 36000.0,
-];
-const RA_STEPS: &[f64] = &[
-    0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 300.0, 600.0, 900.0, 1800.0,
-    3600.0, 7200.0,
-];
-
 /// An own label.
 struct Label {
-    name: String,
-    ra: f64,
-    dec: f64,
+    note: Note,
     /// Position in image pixels.
     pos: Vec2,
 }
@@ -46,26 +36,20 @@ fn norm(s: &str) -> String {
 
 impl Sky {
     pub fn new(pack: &Path, wcs: Wcs) -> Sky {
-        let notes_path = pack.with_extension("notes");
-        let labels = std::fs::read_to_string(&notes_path)
-            .map(|s| {
-                s.lines()
-                    .filter_map(|l| {
-                        let mut f = l.splitn(3, '\t');
-                        let (ra, dec) = (f.next()?.parse().ok()?, f.next()?.parse().ok()?);
-                        let name = f.next()?.to_string();
-                        let (x, y) = wcs.sky_to_pix(ra, dec)?;
-                        Some(Label { name, ra, dec, pos: Vec2::new(x as f32, y as f32) })
-                    })
-                    .collect()
+        let notes_path = notes::sidecar(pack);
+        let labels = notes::load(&notes_path)
+            .into_iter()
+            .filter_map(|note| {
+                let (x, y) = wcs.sky_to_pix(note.ra, note.dec)?;
+                Some(Label { note, pos: Vec2::new(x as f32, y as f32) })
             })
-            .unwrap_or_default();
+            .collect();
         Sky { wcs, notes_path, labels, drawn: vec![], pulse: None }
     }
 
     fn save_labels(&self) -> Option<String> {
-        let text: String = self.labels.iter().map(|o| format!("{:.8}\t{:.8}\t{}\n", o.ra, o.dec, o.name)).collect();
-        std::fs::write(&self.notes_path, text).err().map(|e| format!("cannot save labels: {e}"))
+        let saved = notes::save(&self.notes_path, self.labels.iter().map(|o| &o.note));
+        saved.err().map(|e| format!("cannot save labels: {e}"))
     }
 
     /// Resolve a go-to query (coordinates or an own label's name) to a name, RA and Dec.
@@ -78,15 +62,15 @@ impl Sky {
             return Some(Ok((q.to_string(), ra, dec)));
         }
         let n = norm(q);
-        Some(match self.labels.iter().find(|o| norm(&o.name) == n) {
-            Some(o) => Ok((o.name.clone(), o.ra, o.dec)),
+        Some(match self.labels.iter().find(|o| norm(&o.note.name) == n) {
+            Some(o) => Ok((o.note.name.clone(), o.note.ra, o.note.dec)),
             None => Err(format!("{q}: not a label or RA/Dec")),
         })
     }
 
     pub fn add_label(&mut self, img: Vec2, text: &str) -> Option<String> {
         let (ra, dec) = self.wcs.pix_to_sky(img.x as f64, img.y as f64);
-        self.labels.push(Label { name: text.trim().to_string(), ra, dec, pos: img });
+        self.labels.push(Label { note: Note { name: text.trim().to_string(), ra, dec }, pos: img });
         self.save_labels()
     }
 
@@ -104,12 +88,12 @@ impl Sky {
         let Some(i) = self.pick(at) else { return "no label under the cursor".into() };
         let o = self.labels.remove(i);
         self.drawn.clear();
-        self.save_labels().unwrap_or(format!("deleted {}", o.name))
+        self.save_labels().unwrap_or(format!("deleted {}", o.note.name))
     }
 
     /// Name of the label under the cursor.
     pub fn hover(&self, at: Pos2) -> Option<&str> {
-        self.labels.get(self.pick(at)?).map(|o| o.name.as_str())
+        self.labels.get(self.pick(at)?).map(|o| o.note.name.as_str())
     }
 
     pub fn pulse_at(&mut self, img: Vec2) {
@@ -128,7 +112,7 @@ impl Sky {
                 continue;
             }
             painter.circle_stroke(s, 5.0, Stroke::new(1.5, LABEL_COLOR));
-            let g = painter.layout_no_wrap(o.name.clone(), font.clone(), LABEL_COLOR);
+            let g = painter.layout_no_wrap(o.note.name.clone(), font.clone(), LABEL_COLOR);
             let r = Align2::LEFT_CENTER.anchor_size(s + Vec2::new(9.0, 0.0), g.size()).expand(2.0);
             painter.rect_filled(r, 3.0, Color32::from_black_alpha(150));
             painter.galley(r.min + Vec2::splat(2.0), g, Color32::WHITE);
@@ -175,10 +159,9 @@ impl Sky {
         if dec_hi - dec_lo > 30.0 || dec0.abs() > 85.0 {
             return;
         }
-        let nice = |steps: &[f64], target: f64| steps.iter().copied().find(|&s| s >= target).unwrap_or(steps[steps.len() - 1]);
         let cos = dec0.to_radians().cos();
-        let dec_step = nice(DEC_STEPS, (dec_hi - dec_lo) * 3600.0 / 5.0);
-        let ra_step = nice(RA_STEPS, (ra_hi - ra_lo) * cos * 3600.0 / 5.0 / 15.0);
+        let dec_step = grid::dec_step((dec_hi - dec_lo) * 3600.0 / 5.0);
+        let ra_step = grid::ra_step((ra_hi - ra_lo) * cos * 3600.0 / 5.0 / 15.0);
         let stroke = Stroke::new(1.0, Color32::from_rgba_unmultiplied(170, 200, 255, 90));
         let text_color = Color32::from_rgb(170, 200, 255);
         let font = FontId::proportional(12.0);
@@ -192,7 +175,7 @@ impl Sky {
         while d <= dec_hi {
             let pts: Vec<Pos2> = samples(ra0 + ra_lo, ra0 + ra_hi).filter_map(|ra| to_screen(ra, d)).collect();
             if let Some(&p) = pts.iter().filter(|p| inner.contains(**p)).min_by(|a, b| a.x.total_cmp(&b.x)) {
-                painter.text(p + Vec2::new(2.0, -2.0), Align2::LEFT_BOTTOM, grid_label(d, dec_step, false), font.clone(), text_color);
+                painter.text(p + Vec2::new(2.0, -2.0), Align2::LEFT_BOTTOM, grid::label(d, dec_step, false), font.clone(), text_color);
             }
             painter.line(pts, stroke);
             d += step;
@@ -203,31 +186,11 @@ impl Sky {
         while r <= ra0 + ra_hi {
             let pts: Vec<Pos2> = samples(dec_lo, dec_hi).filter_map(|dec| to_screen(r, dec)).collect();
             if let Some(&p) = pts.iter().filter(|p| inner.contains(**p)).max_by(|a, b| a.y.total_cmp(&b.y)) {
-                let text = grid_label(r.rem_euclid(360.0) / 15.0, ra_step, true);
+                let text = grid::label(r.rem_euclid(360.0) / 15.0, ra_step, true);
                 painter.text(p + Vec2::new(2.0, -2.0), Align2::LEFT_BOTTOM, text, font.clone(), text_color);
             }
             painter.line(pts, stroke);
             r += step;
         }
-    }
-}
-
-/// Grid label for `v` (hours or degrees) with only the fields that `step` (in seconds) needs.
-fn grid_label(v: f64, step: f64, hours: bool) -> String {
-    let decimals = if step < 0.1 { 2 } else if step < 1.0 { 1 } else { 0 };
-    let f = 10f64.powi(decimals);
-    let t = (v.abs() * 3600.0 * f).round() / f;
-    let a = (t / 3600.0).floor();
-    let m = ((t / 60.0).floor()) % 60.0;
-    let s = t - a * 3600.0 - m * 60.0;
-    let sign = if hours { "" } else if v < 0.0 { "−" } else { "+" };
-    let (u1, u2, u3) = if hours { ("h", "m", "s") } else { ("°", "'", "\"") };
-    if step >= 3600.0 {
-        format!("{sign}{a:.0}{u1}")
-    } else if step >= 60.0 {
-        format!("{sign}{a:.0}{u1}{m:02.0}{u2}")
-    } else {
-        let width = if decimals > 0 { decimals as usize + 3 } else { 2 };
-        format!("{sign}{a:.0}{u1}{m:02.0}{u2}{s:0width$.prec$}{u3}", prec = decimals as usize)
     }
 }

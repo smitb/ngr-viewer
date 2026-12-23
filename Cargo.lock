@@ -1255,16 +1255,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "ngr-core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "flate2",
+ "jpeg-encoder",
+ "rayon",
+ "zune-jpeg",
+]
+
+[[package]]
 name = "ngr-viewer"
 version = "0.3.0"
 dependencies = [
  "anyhow",
  "eframe",
- "flate2",
- "jpeg-encoder",
- "rayon",
+ "ngr-core",
  "rfd",
- "zune-jpeg",
 ]
 
 [[package]]

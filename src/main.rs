@@ -1,14 +1,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod pack;
-mod pyramid;
 mod sky;
-mod tiff;
 mod view;
-mod wcs;
 
 use eframe::egui::{self, Align2, Color32, Key, RichText, Vec2, ViewportCommand};
-use pyramid::SharedProgress;
+use ngr_core::pyramid::{self, SharedProgress};
+use ngr_core::{pack, wcs};
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::process::{ChildStdin, Command, Stdio};

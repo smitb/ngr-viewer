@@ -20,6 +20,10 @@ There is no test suite. Changes are verified by running a conversion on the real
 
 ## Architecture
 
+The repository is a Cargo workspace. The root package is the viewer; `core/` (`ngr-core`) holds everything that does not depend on how images are displayed, and must stay free of GUI dependencies.
+
+In `core/src/`:
+
 - **`tiff.rs`** is a minimal, home-grown streaming TIFF/BigTIFF reader. It is used instead of the `tiff` crate because that crate would allocate a single buffer for Abel 3128's one 1.95 GB uncompressed strip.
   - Supported input: compression none and deflate (8/32946), predictor 2, and 8-bit gray/RGB/RGBA, which is normalized to RGB.
   - Uncompressed files are read in synthetic 128-row chunks using positional reads (`read_at`: unix `FileExt`, windows `seek_read`).
@@ -32,6 +36,16 @@ There is no test suite. Changes are verified by running a conversion on the real
   - Layout: header (`MAGIC`, width, height, tile size, level count), then the tile bodies, then an index of `(offset u64, len u32)` per tile per level, then the index offset u64.
   - Level 0 is lossless: `'Z'`, then w u16, h u16, then zlib of horizontally-predicted rows. Coarser levels are JPEG q98 4:4:4.
   - **Bump `MAGIC` whenever the format or the encoding changes.** Old packs are then rejected with "press p to convert again" and reconverted by `p`.
+- **`wcs.rs`** handles sky coordinates.
+  - A TAN (gnomonic) WCS is built from the AVM `Spatial.*` fields in the TIFF's XMP (tag 700, kept by `tiff.rs`): CD comes from Scale and Rotation, and the solution is rescaled when `ReferenceDimension` differs from the image size (Galactic Center is half size).
+  - AVM is FITS-style (1-based, y up). Image coordinates are top-left origin, with pixel `i` spanning `[i, i+1]`.
+  - The WCS is stored as the sidecar `tiles/<name>.wcs`. `process_files` writes it after converting, and also when skipping a pack that has none. Opening a pack without one reads it from `raw/<name>.tif`.
+  - The sidecars (`.wcs`, `.notes`) are not part of the pack, so changing them needs no `MAGIC` bump.
+- **`notes.rs`** reads and writes own labels (`<name>.notes`, TSV `ra dec label`).
+- **`grid.rs`** picks round RA/Dec grid steps and formats their labels.
+
+In `src/`:
+
 - **`view.rs`** handles camera and tile display.
   - The level is chosen as `round(log2(1/px_per_texel))`.
   - A worker pool decodes tiles through a job queue, with a busy set and a generation counter.
@@ -39,13 +53,8 @@ There is no test suite. Changes are verified by running a conversion on the real
   - The texture cache budget is `max(CACHE_FACTOR × visible, MIN_TEXTURES)`, and tiles wanted this frame are never evicted.
   - While a tile is missing, the nearest loaded ancestor is drawn using a UV sub-rect.
   - Level-0 textures use nearest magnification; others use linear.
-- **`wcs.rs`** handles sky coordinates.
-  - A TAN (gnomonic) WCS is built from the AVM `Spatial.*` fields in the TIFF's XMP (tag 700, kept by `tiff.rs`): CD comes from Scale and Rotation, and the solution is rescaled when `ReferenceDimension` differs from the image size (Galactic Center is half size).
-  - AVM is FITS-style (1-based, y up). Image coordinates are top-left origin, with pixel `i` spanning `[i, i+1]`.
-  - The WCS is stored as the sidecar `tiles/<name>.wcs`. `process_files` writes it after converting, and also when skipping a pack that has none. Opening a pack without one reads it from `raw/<name>.tif`.
-  - The sidecars (`.wcs`, `.notes`) are not part of the pack, so changing them needs no `MAGIC` bump.
 - **`sky.rs`** draws the overlays and resolves go-to queries.
-  - Own labels go in `<name>.notes` (TSV `ra dec label`). It also draws the RA/Dec grid and the go-to pulse.
+  - Draws own labels, the RA/Dec grid and the go-to pulse.
   - `j` accepts RA/Dec or the name of an own label. The viewer is deliberately offline: no network, no `curl`, no catalog overlay (a SIMBAD overlay was tried in 0.2 and removed in 0.3 as clutter).
 - **`main.rs`** is the eframe app: key handling, the `HELP` table (the HUD shown by `h`), dialogs (rfd), progress bar, toast, the one-line prompt (`j` and `a`; global keys are ignored while it is open) and the RA/Dec status line.
   - Conversion runs in a **child process**, `ngr-viewer --worker <tiles> <files…>`, so its ~1 GB is returned to the OS afterwards.
