@@ -1,0 +1,18 @@
+[package]
+name = "ngr-viewer-vr"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+ab_glyph = "0.2.33"
+anyhow = "1.0.105"
+ash = { version = "0.38", default-features = false, features = ["std", "debug", "loaded"] }
+ctrlc = "3"
+epaint_default_fonts = "0.33"
+glam = "0.34"
+ngr-core = { path = "../core" }
+openxr = { version = "0.23", default-features = false, features = ["loaded"] }
+
+[build-dependencies]
+naga = { version = "31", features = ["wgsl-in", "spv-out"] }

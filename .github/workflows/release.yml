@@ -76,9 +76,50 @@ jobs:
           name: ngr-viewer-${{ matrix.target }}
           path: ngr-viewer-${{ matrix.target }}.*
 
+  vr:
+    runs-on: ubuntu-latest
+    env:
+      target: x86_64-unknown-linux-gnu
+    steps:
+      - uses: actions/checkout@v4
+
+      # The tests render offscreen on Mesa's software Vulkan driver.
+      - name: Vulkan driver for the tests
+        run: sudo apt-get update && sudo apt-get install -y libvulkan1 mesa-vulkan-drivers
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ env.target }}
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: vr-${{ env.target }}
+
+      - name: Clippy
+        run: cargo clippy --release --target $target -p ngr-viewer-vr --all-targets -- -D warnings
+
+      - name: Test
+        run: cargo test --release --target $target -p ngr-viewer-vr
+
+      - name: Build
+        run: cargo build --release --target $target -p ngr-viewer-vr
+
+      - name: Package
+        run: |
+          mkdir -p dist/ngr-viewer-vr/raw
+          touch dist/ngr-viewer-vr/raw/.keep
+          cp vr/README.md target/$target/release/ngr-viewer-vr dist/ngr-viewer-vr/
+          tar -czf ngr-viewer-vr-$target.tar.gz -C dist ngr-viewer-vr
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ngr-viewer-vr-${{ env.target }}
+          path: ngr-viewer-vr-${{ env.target }}.tar.gz
+
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    needs: [build, vr]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
