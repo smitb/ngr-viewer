@@ -1,0 +1,12 @@
+[package]
+name = "ngr-core"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+anyhow = "1.0.105"
+flate2 = "1.1.11"
+jpeg-encoder = "0.7.1"
+rayon = "1.12.0"
+zune-jpeg = "0.5.15"
